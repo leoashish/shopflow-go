@@ -2,14 +2,14 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 
 	"shopflow/internal/db"
 	"shopflow/internal/domain"
-	"shopflow/internal/todo"
 )
 
-// SQLiteProductRepository -- STEP 01: implement every method.
-// Read docs/steps/step-01-sqlite-repository.md first.   Run:  go test ./internal/catalog -run Step01
 type SQLiteProductRepository struct {
 	db db.DBTX
 }
@@ -18,25 +18,82 @@ func NewSQLiteProductRepository(d db.DBTX) *SQLiteProductRepository {
 	return &SQLiteProductRepository{db: d}
 }
 
-// TIP: SQLiteCustomerRepository.GetByID is a finished example of the same pattern.
-// TIP: write one small scan helper and reuse it in all three read methods.
+const productColumns = "id, sku, name, price_cents, stock, category"
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanProduct(s scanner) (domain.Product, error) {
+	var p domain.Product
+	err := s.Scan(&p.ID, &p.SKU, &p.Name, &p.PriceCents, &p.Stock, &p.Category)
+	return p, err
+}
 
 func (r *SQLiteProductRepository) GetByID(ctx context.Context, id int64) (domain.Product, error) {
-	return domain.Product{}, todo.NotImplemented("Step 01: SQLiteProductRepository.GetByID")
+	row := r.db.QueryRowContext(ctx, "SELECT "+productColumns+" FROM products WHERE id = ?", id)
+	p, err := scanProduct(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Product{}, fmt.Errorf("product %d: %w", id, domain.ErrNotFound)
+	}
+	if err != nil {
+		return domain.Product{}, fmt.Errorf("get product %d: %w", id, err)
+	}
+	return p, nil
 }
 
 func (r *SQLiteProductRepository) List(ctx context.Context) ([]domain.Product, error) {
-	return nil, todo.NotImplemented("Step 01: SQLiteProductRepository.List")
+	return r.query(ctx, "SELECT "+productColumns+" FROM products ORDER BY id")
 }
 
 func (r *SQLiteProductRepository) ListByCategory(ctx context.Context, category string) ([]domain.Product, error) {
-	return nil, todo.NotImplemented("Step 01: SQLiteProductRepository.ListByCategory")
+	return r.query(ctx, "SELECT "+productColumns+" FROM products WHERE category = ? ORDER BY id", category)
+}
+
+func (r *SQLiteProductRepository) query(ctx context.Context, query string, args ...any) ([]domain.Product, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query products: %w", err)
+	}
+	defer rows.Close()
+
+	products := []domain.Product{}
+	for rows.Next() {
+		p, err := scanProduct(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan product: %w", err)
+		}
+		products = append(products, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate products: %w", err)
+	}
+	return products, nil
 }
 
 func (r *SQLiteProductRepository) Add(ctx context.Context, p domain.Product) (int64, error) {
-	return 0, todo.NotImplemented("Step 01: SQLiteProductRepository.Add")
+	var id int64
+	err := r.db.QueryRowContext(ctx,
+		`INSERT INTO products (sku, name, price_cents, stock, category) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+		p.SKU, p.Name, p.PriceCents, p.Stock, p.Category,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("add product %q: %w", p.SKU, err)
+	}
+	return id, nil
 }
 
 func (r *SQLiteProductRepository) UpdateStock(ctx context.Context, id int64, newStock int) error {
-	return todo.NotImplemented("Step 01: SQLiteProductRepository.UpdateStock")
+	res, err := r.db.ExecContext(ctx, "UPDATE products SET stock = ? WHERE id = ?", newStock, id)
+	if err != nil {
+		return fmt.Errorf("update stock of product %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update stock of product %d: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("product %d: %w", id, domain.ErrNotFound)
+	}
+	return nil
 }
